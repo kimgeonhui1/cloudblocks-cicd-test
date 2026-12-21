@@ -1,0 +1,73 @@
+name: Deploy to AWS
+
+# main 브랜치에 코드를 올리면 자동으로 실행돼요. Actions 탭에서 직접 실행할 수도 있어요
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# id-token: write 가 있어야 GitHub이 OIDC 토큰(일회용 신분증)을 발급해 줘요
+permissions:
+  id-token: write
+  contents: read
+
+# 배포가 겹치지 않게 한 번에 하나씩만 실행해요
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-2
+  ECR_REPOSITORY: cloudblocks-cicd-test
+  ECS_CLUSTER: cloudblocks-cicd-test
+  ECS_SERVICE: app
+  TASK_FAMILY: cloudblocks-cicd-test
+  CONTAINER_NAME: app
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 코드 가져오기
+        uses: actions/checkout@v4
+
+      - name: AWS 임시 권한 받기 (OIDC, 저장된 키 없음)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: ECR 로그인
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: 이미지 빌드 후 ECR에 올리기
+        id: build
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          docker build --build-arg COMMIT="${GITHUB_SHA::7}" -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: 지금 쓰는 작업 정의 가져오기
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "$TASK_FAMILY" \
+            --query taskDefinition > task-def.json
+
+      - name: 새 이미지로 작업 정의 바꾸기
+        id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-def.json
+          container-name: ${{ env.CONTAINER_NAME }}
+          image: ${{ steps.build.outputs.image }}
+
+      - name: ECS에 배포하고 새 서버가 안정될 때까지 기다리기
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          service: ${{ env.ECS_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
