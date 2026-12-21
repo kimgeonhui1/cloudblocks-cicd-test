@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudBlocks CI/CD 테스트</title>
+<style>
+  :root { --ink:#191f28; --sub:#6b7684; --line:#e5e8eb; --blue:#3182f6; --red:#f04452; --green:#03b26c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color:var(--ink); background:#f9fafb; }
+  main { max-width: 640px; margin: 0 auto; padding: 48px 20px; }
+  h1 { font-size: 15px; font-weight: 600; color: var(--sub); margin: 0 0 8px; }
+  #version { font-size: 56px; font-weight: 800; margin: 0; letter-spacing: -1px; }
+  #commit { color: var(--sub); font-size: 14px; margin: 6px 0 32px; }
+  .stats { display:grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 24px; }
+  .stat { background:#fff; border:1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .stat b { display:block; font-size: 26px; }
+  .stat span { font-size: 13px; color: var(--sub); }
+  #fail.bad { color: var(--red); }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  p.help { font-size: 14px; color: var(--sub); line-height: 1.6; margin: 0 0 12px; }
+  ol#log { list-style: none; padding: 0; margin: 0; font-size: 14px; background:#fff; border:1px solid var(--line); border-radius: 14px; max-height: 320px; overflow:auto; }
+  ol#log li { padding: 10px 14px; border-top: 1px solid var(--line); display:flex; gap: 12px; }
+  ol#log li:first-child { border-top: 0; }
+  ol#log time { color: var(--sub); font-variant-numeric: tabular-nums; }
+  ol#log .err { color: var(--red); }
+  ol#log .chg { color: var(--green); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CloudBlocks CI/CD 테스트</h1>
+  <p id="version">불러오는 중</p>
+  <p id="commit"></p>
+
+  <div class="stats">
+    <div class="stat"><b id="ok">0</b><span>응답 성공</span></div>
+    <div class="stat"><b id="fail">0</b><span>응답 실패</span></div>
+    <div class="stat"><b id="changes">0</b><span>버전 바뀜</span></div>
+  </div>
+
+  <h2>무중단 확인 기록</h2>
+  <p class="help">이 페이지는 0.5초마다 서버에 버전을 물어봐요. 이 창을 열어 둔 채로 새 버전을 배포했을 때 실패가 0이면 무중단 배포예요. 교체하는 동안 잠깐 옛 버전과 새 버전이 섞여 나오는 건 정상이에요.</p>
+  <ol id="log"></ol>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let ok = 0, fail = 0, changes = 0, last = null, lastCommit = null, failing = false;
+
+  function now() {
+    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + Math.floor(d.getMilliseconds() / 100);
+  }
+  function log(text, cls) {
+    const li = document.createElement('li');
+    li.innerHTML = '<time>' + now() + '</time><span class="' + (cls || '') + '"></span>';
+    li.querySelector('span').textContent = text;
+    $('log').prepend(li);
+  }
+  async function get(path) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    try {
+      const res = await fetch(path + '?t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return (await res.text()).trim();
+    } finally { clearTimeout(t); }
+  }
+  async function tick() {
+    try {
+      const [v, c] = await Promise.all([get('/version.txt'), get('/commit.txt').catch(() => '')]);
+      ok++;
+      if (failing) { log('응답 다시 성공', 'chg'); failing = false; }
+      if (v !== last) {
+        if (last !== null) { changes++; log(last + ' → ' + v, 'chg'); } else { log('시작: ' + v); }
+        last = v;
+      }
+      if (c && c !== lastCommit) { lastCommit = c; $('commit').textContent = '커밋 ' + c; }
+      $('version').textContent = v;
+    } catch (e) {
+      fail++;
+      if (!failing) { log('응답 실패 (' + (e.name === 'AbortError' ? '2초 넘게 응답 없음' : e.message) + ')', 'err'); failing = true; }
+    }
+    $('ok').textContent = ok;
+    $('fail').textContent = fail;
+    $('fail').classList.toggle('bad', fail > 0);
+    $('changes').textContent = changes;
+  }
+  tick();
+  setInterval(tick, 500);
+</script>
+</body>
+</html>
